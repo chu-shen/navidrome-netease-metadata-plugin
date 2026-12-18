@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
 	"github.com/navidrome/navidrome/plugins/pdk/go/metadata"
@@ -28,76 +26,21 @@ const httpTimeoutMs int32 = 15000
 
 var (
 	ErrNotFound    = errors.New("netease: not found")
-	ErrAPIError    = errors.New("netease: api error")
 	ErrInvalidCode = errors.New("netease: invalid response code")
 )
 
-type LoadBalanceMode int
-
-const (
-	LoadBalanceModeRandom     LoadBalanceMode = iota
-	LoadBalanceModeRoundRobin LoadBalanceMode = iota
-)
-
-type neteaseClient struct {
-	baseURLs        []string
-	loadBalanceMode LoadBalanceMode
-	currentIndex    uint64
-}
-
-func newClient() *neteaseClient {
-	c := &neteaseClient{
-		baseURLs: getDefaultAPIBaseURLs(),
-	}
-	if modeStr, ok := pdk.GetConfig("LoadBalanceMode"); ok {
-		if modeStr == "roundrobin" {
-			c.loadBalanceMode = LoadBalanceModeRoundRobin
-		}
-	}
-	if urlsStr, ok := pdk.GetConfig("APIUrls"); ok && urlsStr != "" {
-		parts := strings.Split(urlsStr, ",")
-		var urls []string
-		for _, p := range parts {
-			u := strings.TrimSpace(p)
-			if u != "" {
-				urls = append(urls, u)
-			}
-		}
-		if len(urls) > 0 {
-			c.baseURLs = urls
-		}
-	}
-	return c
-}
-
-func getDefaultAPIBaseURLs() []string {
-	return []string{
-		"https://apis.netstart.cn/music",
-		"https://ncm.zhenxin.me",
-		"https://ncmapi.btwoa.com",
-		"https://zm.wwoyun.cn",
-	}
-}
-
-func (c *neteaseClient) getBaseURL() string {
-	if len(c.baseURLs) == 0 {
-		return getDefaultAPIBaseURLs()[0]
-	}
-	if len(c.baseURLs) == 1 {
-		return c.baseURLs[0]
-	}
-	switch c.loadBalanceMode {
-	case LoadBalanceModeRoundRobin:
-		idx := atomic.AddUint64(&c.currentIndex, 1)
-		return c.baseURLs[int(idx)%len(c.baseURLs)]
-	case LoadBalanceModeRandom:
-		fallthrough
-	default:
-		return c.baseURLs[rand.Intn(len(c.baseURLs))]
-	}
+// baseURL returns the one explicitly configured NeteaseCloudMusicApi
+// compatible base URL. There are deliberately no built-in mirrors, rotation or
+// failover: an unset or unreachable API URL is a configuration error.
+func baseURL() string {
+	raw, _ := pdk.GetConfig("APIUrls")
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
 }
 
 func httpGetJSON(rawURL string, target any) error {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return fmt.Errorf("invalid NetEase API URL %q", rawURL)
+	}
 	resp, err := host.HTTPSend(host.HTTPRequest{
 		Method:    "GET",
 		URL:       rawURL,
@@ -158,11 +101,11 @@ type neteaseSong struct {
 }
 
 type neteaseAlbum struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
-	PicURL      string `json:"picUrl"`
-	BlurPicURL  string `json:"blurPicUrl"`
-	Artist      struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	PicURL     string `json:"picUrl"`
+	BlurPicURL string `json:"blurPicUrl"`
+	Artist     struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	} `json:"artist"`
@@ -200,18 +143,23 @@ type artistTopSongsV2 struct {
 }
 
 type albumDetail struct {
-	Album neteaseAlbum `json:"album"`
+	Album neteaseAlbum  `json:"album"`
 	Songs []neteaseSong `json:"songs"`
-	Code  int          `json:"code"`
+	Code  int           `json:"code"`
 }
 
-type neteaseMetadataProvider struct {
-	client *neteaseClient
-}
+type neteaseMetadataProvider struct{}
 
 func (p *neteaseMetadataProvider) GetArtistURL(req metadata.ArtistRequest) (*metadata.ArtistURLResponse, error) {
 	artists, err := p.searchArtists(req.Name, 1)
-	if err != nil || len(artists) == 0 {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			pdk.Log(pdk.LogDebug, "netease: GetArtistURL not found")
+			return nil, nil
+		}
+		return nil, fmt.Errorf("search NetEase artist: %w", err)
+	}
+	if len(artists) == 0 {
 		pdk.Log(pdk.LogDebug, "netease: GetArtistURL search failed: "+fmt.Sprint(err))
 		return nil, nil
 	}
@@ -222,21 +170,28 @@ func (p *neteaseMetadataProvider) GetArtistURL(req metadata.ArtistRequest) (*met
 
 func (p *neteaseMetadataProvider) GetArtistBiography(req metadata.ArtistRequest) (*metadata.ArtistBiographyResponse, error) {
 	artists, err := p.searchArtists(req.Name, 1)
-	if err != nil || len(artists) == 0 {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			pdk.Log(pdk.LogDebug, "netease: GetArtistBiography not found")
+			return nil, nil
+		}
+		return nil, fmt.Errorf("search NetEase artist: %w", err)
+	}
+	if len(artists) == 0 {
 		pdk.Log(pdk.LogDebug, "netease: GetArtistBiography search failed: "+fmt.Sprint(err))
 		return nil, nil
 	}
 
 	var desc artistDesc
-	descURL := fmt.Sprintf("%s/artist/desc?id=%s", p.client.getBaseURL(), url.QueryEscape(strconv.Itoa(artists[0].ID)))
+	descURL := fmt.Sprintf("%s/artist/desc?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(artists[0].ID)))
 	pdk.Log(pdk.LogDebug, "netease: fetching biography: "+descURL)
 	if err := httpGetJSON(descURL, &desc); err != nil {
 		pdk.Log(pdk.LogDebug, "netease: /artist/desc failed: "+fmt.Sprint(err))
-		return nil, nil
+		return nil, fmt.Errorf("fetch NetEase artist desc: %w", err)
 	}
 	pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: /artist/desc code=%d briefDesc=%q", desc.Code, desc.BriefDesc))
 	if desc.Code != 200 {
-		return nil, nil
+		return nil, fmt.Errorf("%w: artist/desc code %d", ErrInvalidCode, desc.Code)
 	}
 
 	var bio strings.Builder
@@ -266,48 +221,135 @@ func (p *neteaseMetadataProvider) GetArtistBiography(req metadata.ArtistRequest)
 	return &metadata.ArtistBiographyResponse{Biography: result}, nil
 }
 
-func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest) (*metadata.TopSongsResponse, error) {
-	artists, err := p.searchArtists(req.Name, 1)
-	if err != nil || len(artists) == 0 {
+// fetchArtistTopSongEntries fetches the raw NetEase chart without trying to
+// match it to library songs yet. It keeps the NetEase song names, all credited
+// artists and millisecond durations for the matching/scoring stage.
+func (p *neteaseMetadataProvider) fetchArtistTopSongEntries(name string, count int) ([]topSongEntry, error) {
+	artists, err := p.searchArtists(name, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(artists) == 0 {
 		return nil, nil
 	}
 
 	var topSongs artistTopSongsV2
-	topURL := fmt.Sprintf("%s/artist/top/song?id=%s", p.client.getBaseURL(), url.QueryEscape(strconv.Itoa(artists[0].ID)))
+	topURL := fmt.Sprintf("%s/artist/top/song?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(artists[0].ID)))
 	if err := httpGetJSON(topURL, &topSongs); err != nil {
-		return nil, nil
+		return nil, err
 	}
-	if topSongs.Code != 200 || len(topSongs.Songs) == 0 {
+	if topSongs.Code != 200 {
+		return nil, fmt.Errorf("%w: /artist/top/song code %d", ErrInvalidCode, topSongs.Code)
+	}
+	if len(topSongs.Songs) == 0 {
 		return nil, nil
 	}
 
-	count := int(req.Count)
-	if count <= 0 || count > len(topSongs.Songs) {
+	if count > len(topSongs.Songs) {
 		count = len(topSongs.Songs)
 	}
 
-	songs := make([]metadata.SongRef, 0, count)
-	for _, s := range topSongs.Songs {
-		if len(songs) >= count {
-			break
-		}
+	entries := make([]topSongEntry, 0, count)
+	for _, s := range topSongs.Songs[:count] {
 		artistNames := make([]string, 0, len(s.Ar))
 		for _, ar := range s.Ar {
 			artistNames = append(artistNames, ar.Name)
 		}
-		songs = append(songs, metadata.SongRef{
-			Name:     s.Name,
-			Artist:   strings.Join(artistNames, ", "),
-			Duration: float32(s.Dt) / 1000,
+		entries = append(entries, topSongEntry{
+			Title:      s.Name,
+			Artists:    artistNames,
+			DurationMs: s.Dt,
 		})
 	}
 
+	return entries, nil
+}
+
+func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest) (*metadata.TopSongsResponse, error) {
+	count := int(req.Count)
+	if count <= 0 {
+		return nil, nil
+	}
+	entries, err := p.fetchArtistTopSongEntries(req.Name, count)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			pdk.Log(pdk.LogDebug, "netease: GetArtistTopSongs not found: "+fmt.Sprint(err))
+			return nil, nil
+		}
+		pdk.Log(pdk.LogError, "netease: GetArtistTopSongs fetch failed: "+fmt.Sprint(err))
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	original := make([]metadata.SongRef, 0, len(entries))
+	for _, entry := range entries {
+		original = append(original, metadata.SongRef{
+			Name:     entry.Title,
+			Artist:   strings.Join(entry.Artists, ", "),
+			Duration: float32(entry.DurationMs) / 1000,
+		})
+	}
+
+	username, err := subsonicUser()
+	if err != nil {
+		pdk.Log(pdk.LogError, "netease: library matching skipped: "+err.Error())
+		return &metadata.TopSongsResponse{Songs: original}, nil
+	}
+	candidates, err := librarySongsForArtist(username, req.Name)
+	if err != nil {
+		pdk.Log(pdk.LogError, "netease: library matching skipped: "+err.Error())
+		return &metadata.TopSongsResponse{Songs: original}, nil
+	}
+	scope := matchScope()
+	matched := matchTopSongsToLibrary(entries, candidates, req.Name, scope)
+	if len(matched) > count {
+		matched = matched[:count]
+	}
+	if len(matched) == 0 {
+		pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: no library matches for %q; returning original top songs", req.Name))
+		return &metadata.TopSongsResponse{Songs: original}, nil
+	}
+
+	if syncPlaylistEnabled() {
+		admin, adminErr := subsonicAdmin()
+		if adminErr != nil {
+			pdk.Log(pdk.LogError, "netease: playlist sync skipped: "+adminErr.Error())
+		} else {
+			comment := buildPlaylistComment(req.Name, scope, len(entries), len(matched))
+			action, err := syncTopSongsPlaylist(admin, req.Name, comment, matched)
+			if err != nil {
+				pdk.Log(pdk.LogError, "netease: playlist sync failed: "+err.Error())
+			} else {
+				pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: hot playlist %q: %s (%d tracks)", req.Name, action, len(matched)))
+			}
+		}
+	}
+
+	songs := make([]metadata.SongRef, 0, len(matched))
+	for _, song := range matched {
+		songs = append(songs, metadata.SongRef{
+			ID:       song.ID,
+			Name:     song.Title,
+			Artist:   song.Artist,
+			Duration: float32(song.Duration),
+		})
+	}
+	pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: matched %d/%d top songs in the library for %q", len(matched), len(entries), req.Name))
 	return &metadata.TopSongsResponse{Songs: songs}, nil
 }
 
 func (p *neteaseMetadataProvider) GetArtistImages(req metadata.ArtistRequest) (*metadata.ArtistImagesResponse, error) {
 	artists, err := p.searchArtists(req.Name, 1)
-	if err != nil || len(artists) == 0 {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			pdk.Log(pdk.LogDebug, "netease: GetArtistImages not found")
+			return nil, nil
+		}
+		return nil, fmt.Errorf("search NetEase artist: %w", err)
+	}
+	if len(artists) == 0 {
 		pdk.Log(pdk.LogDebug, "netease: GetArtistImages search failed: "+fmt.Sprint(err))
 		return nil, nil
 	}
@@ -318,13 +360,16 @@ func (p *neteaseMetadataProvider) GetArtistImages(req metadata.ArtistRequest) (*
 
 	pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: artist picUrl=%q img1v1Url=%q", picURL, img1v1URL))
 
+	var detailErr error
 	if picURL == "" {
 		var detail artistDetail
-		detURL := fmt.Sprintf("%s/artist/detail?id=%s", p.client.getBaseURL(), url.QueryEscape(strconv.Itoa(artist.ID)))
-		if err := httpGetJSON(detURL, &detail); err == nil && detail.Code == 200 {
-			if detail.Data.Artist.PicURL != "" {
-				picURL = detail.Data.Artist.PicURL
-			}
+		detURL := fmt.Sprintf("%s/artist/detail?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(artist.ID)))
+		if err := httpGetJSON(detURL, &detail); err != nil {
+			detailErr = fmt.Errorf("fetch NetEase artist detail: %w", err)
+		} else if detail.Code != 200 {
+			detailErr = fmt.Errorf("%w: artist/detail code %d", ErrInvalidCode, detail.Code)
+		} else if detail.Data.Artist.PicURL != "" {
+			picURL = detail.Data.Artist.PicURL
 		}
 	}
 
@@ -337,6 +382,9 @@ func (p *neteaseMetadataProvider) GetArtistImages(req metadata.ArtistRequest) (*
 	}
 
 	if len(images) == 0 {
+		if detailErr != nil {
+			return nil, detailErr
+		}
 		pdk.Log(pdk.LogDebug, "netease: GetArtistImages no images")
 		return nil, nil
 	}
@@ -345,17 +393,23 @@ func (p *neteaseMetadataProvider) GetArtistImages(req metadata.ArtistRequest) (*
 
 func (p *neteaseMetadataProvider) GetAlbumInfo(req metadata.AlbumRequest) (*metadata.AlbumInfoResponse, error) {
 	albums, err := p.searchAlbums(req.Name, 1)
-	if err != nil || len(albums) == 0 {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("search NetEase album: %w", err)
+	}
+	if len(albums) == 0 {
 		return nil, nil
 	}
 
 	var detail albumDetail
-	detURL := fmt.Sprintf("%s/album?id=%s", p.client.getBaseURL(), url.QueryEscape(strconv.Itoa(albums[0].ID)))
+	detURL := fmt.Sprintf("%s/album?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(albums[0].ID)))
 	if err := httpGetJSON(detURL, &detail); err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("fetch NetEase album: %w", err)
 	}
 	if detail.Code != 200 {
-		return nil, nil
+		return nil, fmt.Errorf("%w: album code %d", ErrInvalidCode, detail.Code)
 	}
 
 	album := detail.Album
@@ -368,7 +422,13 @@ func (p *neteaseMetadataProvider) GetAlbumInfo(req metadata.AlbumRequest) (*meta
 
 func (p *neteaseMetadataProvider) GetAlbumImages(req metadata.AlbumRequest) (*metadata.AlbumImagesResponse, error) {
 	albums, err := p.searchAlbums(req.Name, 1)
-	if err != nil || len(albums) == 0 {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("search NetEase album: %w", err)
+	}
+	if len(albums) == 0 {
 		return nil, nil
 	}
 
@@ -390,7 +450,7 @@ func (p *neteaseMetadataProvider) GetAlbumImages(req metadata.AlbumRequest) (*me
 func (p *neteaseMetadataProvider) searchArtists(name string, limit int) ([]neteaseArtist, error) {
 	var result searchResult
 	sURL := fmt.Sprintf("%s/cloudsearch?keywords=%s&type=100&limit=%d",
-		p.client.getBaseURL(), url.QueryEscape(name), limit)
+		baseURL(), url.QueryEscape(name), limit)
 	pdk.Log(pdk.LogDebug, "netease: searching artist: "+sURL)
 	if err := httpGetJSON(sURL, &result); err != nil {
 		pdk.Log(pdk.LogDebug, "netease: search request failed: "+fmt.Sprint(err))
@@ -409,7 +469,7 @@ func (p *neteaseMetadataProvider) searchArtists(name string, limit int) ([]netea
 func (p *neteaseMetadataProvider) searchAlbums(name string, limit int) ([]neteaseAlbum, error) {
 	var result searchResult
 	sURL := fmt.Sprintf("%s/cloudsearch?keywords=%s&type=10&limit=%d",
-		p.client.getBaseURL(), url.QueryEscape(name), limit)
+		baseURL(), url.QueryEscape(name), limit)
 	if err := httpGetJSON(sURL, &result); err != nil {
 		return nil, err
 	}
@@ -431,9 +491,8 @@ func htmlEscape(s string) string {
 }
 
 func init() {
-	impl := &neteaseMetadataProvider{client: newClient()}
+	impl := &neteaseMetadataProvider{}
 	metadata.Register(impl)
 }
 
 func main() {}
-

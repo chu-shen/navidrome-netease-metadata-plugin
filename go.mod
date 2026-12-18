@@ -2,7 +2,7 @@ module netease-metadata-plugin
 
 go 1.25
 
-require github.com/navidrome/navidrome/plugins/pdk/go v0.0.0
+require github.com/navidrome/navidrome/plugins/pdk/go v0.0.0-20261129194128-b2debbb31c4c
 
 require (
 	github.com/davecgh/go-spew v1.1.1 // indirect
@@ -12,5 +12,3 @@ require (
 	github.com/stretchr/testify v1.11.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
-
-replace github.com/navidrome/navidrome/plugins/pdk/go => F:\navidrome-chinese\plugins\pdk\go

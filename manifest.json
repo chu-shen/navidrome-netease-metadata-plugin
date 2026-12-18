@@ -1,17 +1,61 @@
 {
   "name": "NetEase Cloud Music Metadata Agent",
   "author": "ikelvingo",
-  "version": "1.0.0",
-  "description": "Fetches artist and album metadata (biography, images, top songs, album info) from NetEase Cloud Music API",
+  "version": "1.1.1",
+  "description": "Fetches artist and album metadata from NetEase Cloud Music API, matches Top Songs against the Navidrome library, and can optionally sync them to a playlist",
   "permissions": {
     "http": {
-      "reason": "For making HTTP requests to NetEase Cloud Music API endpoints",
-      "requiredHosts": [
-        "apis.netstart.cn",
-        "ncm.zhenxin.me",
-        "ncmapi.btwoa.com",
-        "zm.wwoyun.cn"
-      ]
+      "reason": "For making HTTP requests to the configured NetEase Cloud Music API",
+      "requiredHosts": ["*"]
+    },
+    "subsonicapi": {
+      "reason": "Search the Navidrome library for Top Songs and optionally create or update a playlist"
+    },
+    "users": {
+      "reason": "Act as an allowed Navidrome user for Subsonic API calls"
+    }
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "APIUrls"
+      ],
+      "properties": {
+        "APIUrls": {
+          "type": "string",
+          "title": "网易云 API 地址（单个）",
+          "description": "NeteaseCloudMusicApi 兼容服务的基础地址，例如 http://localhost:3000 。",
+          "default": ""
+        },
+        "SyncPlaylist": {
+          "type": "boolean",
+          "title": "播放热门歌曲时同步创建歌单",
+          "description": "开启后，点击“热门歌曲”并匹配到本地歌曲时，同步创建或更新歌单（需授权管理员用户）。",
+          "default": false
+        },
+        "MatchScope": {
+          "type": "string",
+          "title": "匹配范围",
+          "description": "best（默认）：每个榜单项只取最佳一首本地歌曲；all：同作品匹配到的其他本地版本和副本也加入（最多到请求数量上限）。",
+          "enum": [
+            "best",
+            "all"
+          ],
+          "default": "best"
+        },
+        "ExistingPlaylistPolicy": {
+          "type": "string",
+          "title": "已有同名歌单",
+          "description": "update（默认）：替换当前用户拥有的同名歌单；skip：保留已有同名歌单不动。",
+          "enum": [
+            "update",
+            "skip"
+          ],
+          "default": "update"
+        }
+      }
     }
   }
 }

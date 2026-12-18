@@ -1,0 +1,255 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/navidrome/navidrome/plugins/pdk/go/metadata"
+)
+
+func TestParseTitleStripsVersionAndReleaseGroups(t *testing.T) {
+	tests := []struct {
+		title   string
+		base    string
+		version string
+	}{
+		{title: "ありがとう… (Special Edition)", base: "ありがとう", version: "specialedition"},
+		{title: "Song (Live) [FLAC]", base: "song", version: "live"},
+		{title: "Song - Instrumental", base: "song", version: "instrumental"},
+		{title: "Blue:rain -3 nights ver.-", base: "bluerain", version: "3nightsver"},
+		{title: "ＡＢＣ・１２３", base: "abc123", version: "original"},
+		{title: "The Waves (Original)", base: "thewaves", version: "original"},
+		{title: "Song (feat. Guest)", base: "song", version: "original"},
+		{title: "Song feat. Guest", base: "song", version: "original"},
+		{title: "Song ft. Guest (Live)", base: "song", version: "live"},
+		{title: "Song featuring Guest", base: "song", version: "original"},
+	}
+	for _, test := range tests {
+		parts := parseTitle(test.title)
+		if parts.Base != test.base || parts.Version != test.version {
+			t.Errorf("parseTitle(%q) = base %q version %q, want base %q version %q",
+				test.title, parts.Base, parts.Version, test.base, test.version)
+		}
+	}
+}
+
+func TestTitleMatchScore(t *testing.T) {
+	source := parseTitle("Song One")
+	if got := titleMatchScore(source, parseTitle("song one")); got != 100 {
+		t.Fatalf("normalized exact title score = %d, want 100", got)
+	}
+	if got := titleMatchScore(parseTitle("Song One (Live)"), parseTitle("Song One")); got != 80 {
+		t.Fatalf("version-stripped score = %d, want 80", got)
+	}
+	if got := titleMatchScore(parseTitle("Sakura"), parseTitle("Sakura 桜")); got != 0 {
+		t.Fatalf("short partial title score = %d, want 0", got)
+	}
+	if got := titleMatchScore(parseTitle("花の咲く木"), parseTitle("Hana no Saku Ki 花の咲く木")); got != 65 {
+		t.Fatalf("bilingual suffix score = %d, want 65", got)
+	}
+	if got := titleMatchScore(parseTitle("Love Story"), parseTitle("Story")); got != 0 {
+		t.Fatalf("plain English suffix score = %d, want 0", got)
+	}
+}
+
+func TestArtistNameMatchesFeaturedCredit(t *testing.T) {
+	if !artistNameMatches("Main Artist feat. Guest", compact("Main Artist")) {
+		t.Fatal("main artist before feat. was not matched")
+	}
+	if !artistNameMatches("Main Artist ft. Guest", compact("Guest")) {
+		t.Fatal("featured artist after ft. was not matched")
+	}
+	if !artistNameMatches("Main Artist (feat. Guest)", compact("Main Artist")) {
+		t.Fatal("main artist before a bracketed featured credit was not matched")
+	}
+	if !artistNameMatches("Main Artist [ft. Guest]", compact("Guest")) {
+		t.Fatal("featured artist inside brackets was not matched")
+	}
+	if artistNameMatches("Feather Artist", compact("Feather")) {
+		t.Fatal("a word starting with feat must not be treated as a featured credit")
+	}
+}
+
+func TestArtistNameMatchesConfiguredSeparators(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		want   bool
+	}{
+		{name: "Main Artist cv. Guest", target: "Guest", want: true},
+		{name: "Main Artist CV. Guest", target: "Main Artist", want: true},
+		{name: "Main Artist C.V. Guest", target: "Guest", want: true},
+		{name: "Main Artist CV- Guest", target: "Guest", want: true},
+		{name: "Main Artist CV: Guest", target: "Guest", want: true},
+		{name: "Main Artist CV : Guest", target: "Guest", want: true},
+		{name: "Main Artist VO. Guest", target: "Guest", want: true},
+		{name: "Main Artist starring Guest", target: "Guest", want: true},
+		{name: "Main Artist / Guest", target: "Guest", want: true},
+		{name: "Main Artist／Guest", target: "Guest", want: true},
+		{name: "Main Artist; Guest", target: "Guest", want: true},
+		{name: "Main Artist、Guest", target: "Guest", want: true},
+		{name: "Main Artist, Guest", target: "Guest", want: true},
+		{name: "Main Artist，Guest", target: "Guest", want: true},
+		{name: "Main Artist：Guest", target: "Guest", want: true},
+		{name: "Main Artist & Guest", target: "Guest", want: true},
+		{name: "Main Artist × Guest", target: "Guest", want: true},
+		{name: "Main Artist ＝ Guest", target: "Guest", want: true},
+		{name: "Main Artist（Guest）", target: "Guest", want: true},
+		{name: "Main Artist (Guest)", target: "Guest", want: true},
+		{name: "Main Artist・Guest", target: "Guest", want: true},
+		{name: "Main Artist x Guest", target: "Guest", want: true},
+		{name: "Main Artist with Guest", target: "Guest", want: true},
+		{name: "Main Artist feat Guest", target: "Guest", want: true},
+		{name: "Main Artist featuring Guest", target: "Guest", want: true},
+		{name: "X Japan", target: "Japan", want: false},
+		{name: "Within Temptation", target: "Within", want: false},
+	}
+	for _, test := range tests {
+		if got := artistNameMatches(test.name, compact(test.target)); got != test.want {
+			t.Errorf("artistNameMatches(%q, %q) = %v, want %v", test.name, test.target, got, test.want)
+		}
+	}
+}
+
+func TestBestPrefersAccurateMatchOverQuality(t *testing.T) {
+	entries := []topSongEntry{{Title: "Song", Artists: []string{"Artist"}, DurationMs: 210000}}
+	candidates := []librarySong{
+		{ID: "exact-mp3", Title: "Song", Artist: "Artist", Duration: 210, Suffix: "mp3", BitRate: 320},
+		{ID: "long-flac", Title: "Song", Artist: "Artist", Duration: 400, Suffix: "flac", SamplingRate: 96000, BitDepth: 24},
+	}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best"))
+	if len(got) != 1 || got[0] != "exact-mp3" {
+		t.Fatalf("best = %v, want accurate duration match exact-mp3", got)
+	}
+}
+
+func TestBestPrefersMatchingVersionOverDuration(t *testing.T) {
+	entries := []topSongEntry{{Title: "Song (Live)", Artists: []string{"Artist"}, DurationMs: 200000}}
+	candidates := []librarySong{
+		{ID: "live-flac", Title: "Song (Live)", Artist: "Artist", Duration: 240, Suffix: "flac", SamplingRate: 44100, BitDepth: 16},
+		{ID: "original-flac", Title: "Song", Artist: "Artist", Duration: 200, Suffix: "flac", SamplingRate: 44100, BitDepth: 16},
+	}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best"))
+	if len(got) != 1 || got[0] != "live-flac" {
+		t.Fatalf("best = %v, want the same-version candidate live-flac", got)
+	}
+}
+
+func TestOnlyTrackArtistCreditsCount(t *testing.T) {
+	song := librarySong{ID: "other-singer", Title: "Song", Artist: "Other Singer", Artists: []artistRef{{Name: "Other Singer"}}}
+	if songHasArtist(song, compact("Artist")) {
+		t.Fatal("only track-level performer credits may match the target artist")
+	}
+}
+
+func TestFeaturedSuffixUnicodeOffsets(t *testing.T) {
+	// U+212A (KELVIN SIGN) lowercases to ASCII 'k', changing byte length.
+	parts := parseTitle("K Song feat. Guest")
+	if parts.Base != "ksong" {
+		t.Fatalf("base = %q, want ksong", parts.Base)
+	}
+}
+
+func scopeTestCase() ([]topSongEntry, []librarySong) {
+	entries := []topSongEntry{
+		{Title: "Song", Artists: []string{"Artist"}, DurationMs: 210000},
+		{Title: "Song (Live)", Artists: []string{"Artist"}, DurationMs: 200000},
+	}
+	candidates := []librarySong{
+		{ID: "original-flac", Title: "Song", Artist: "Artist", Duration: 210, Suffix: "flac", SamplingRate: 96000, BitDepth: 24},
+		{ID: "original-mp3", Title: "Song", Artist: "Artist", Duration: 210, Suffix: "mp3", BitRate: 320},
+		{ID: "live-flac", Title: "Song (Live)", Artist: "Artist", Duration: 200, Suffix: "flac", SamplingRate: 44100, BitDepth: 16},
+		{ID: "live-mp3", Title: "Song (Live)", Artist: "Artist", Duration: 200, Suffix: "mp3", BitRate: 192},
+		{ID: "remix-flac", Title: "Song (Remix)", Artist: "Artist", Duration: 220, Suffix: "flac", SamplingRate: 44100, BitDepth: 16},
+		{ID: "wrong-artist", Title: "Song", Artist: "Someone Else", Duration: 210, Suffix: "flac"},
+	}
+	return entries, candidates
+}
+
+func matchIDs(matches []librarySong) []string {
+	ids := make([]string, 0, len(matches))
+	for _, match := range matches {
+		ids = append(ids, match.ID)
+	}
+	return ids
+}
+
+func TestMatchScopeBest(t *testing.T) {
+	entries, candidates := scopeTestCase()
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best"))
+	want := []string{"original-flac", "live-flac"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("best = %v, want %v", got, want)
+	}
+}
+
+func TestMatchScopeAll(t *testing.T) {
+	entries, candidates := scopeTestCase()
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all"))
+	want := []string{"original-flac", "live-flac", "original-mp3", "remix-flac", "live-mp3"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("all = %v, want %v", got, want)
+	}
+}
+
+func TestMatchScopeAllKeepsOneMatchPerEntryBeforeCopies(t *testing.T) {
+	entries := []topSongEntry{
+		{Title: "Song A", Artists: []string{"Artist"}, DurationMs: 200000},
+		{Title: "Song B", Artists: []string{"Artist"}, DurationMs: 200000},
+		{Title: "Song C", Artists: []string{"Artist"}, DurationMs: 200000},
+	}
+	candidates := []librarySong{
+		{ID: "a1", Title: "Song A", Artist: "Artist", Duration: 200},
+		{ID: "a2", Title: "Song A (Live)", Artist: "Artist", Duration: 200},
+		{ID: "a3", Title: "Song A (Remix)", Artist: "Artist", Duration: 200},
+		{ID: "b1", Title: "Song B", Artist: "Artist", Duration: 200},
+		{ID: "c1", Title: "Song C", Artist: "Artist", Duration: 200},
+	}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all"))
+	if len(got) < 3 {
+		t.Fatalf("all = %v, want at least three matches", got)
+	}
+	if want := []string{"a1", "b1", "c1"}; strings.Join(got[:3], ",") != strings.Join(want, ",") {
+		t.Fatalf("first three all matches = %v, want every entry's best match %v", got[:3], want)
+	}
+}
+
+func TestMatchScopeDefaultsToBest(t *testing.T) {
+	entries, candidates := scopeTestCase()
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", normalizeMatchScope("")))
+	want := []string{"original-flac", "live-flac"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("default scope = %v, want %v", got, want)
+	}
+}
+
+func TestPlaylistNameIsFixedAndSanitized(t *testing.T) {
+	got, err := playlistNameForArtist("  Bad\nArtist\tName  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "热门歌曲·Bad Artist Name" {
+		t.Fatalf("playlist name = %q", got)
+	}
+}
+
+func TestPlaylistCommentContainsBasics(t *testing.T) {
+	entries, candidates := scopeTestCase()
+	matches := matchTopSongsToLibrary(entries, candidates, "Artist", "all")
+	comment := buildPlaylistComment("Artist", "all", len(entries), len(matches))
+	for _, expected := range []string{"Artist", "NetEase Cloud Music", "匹配方式：all", "写入 5 首", "生成时间："} {
+		if !strings.Contains(comment, expected) {
+			t.Errorf("comment missing %q:\n%s", expected, comment)
+		}
+	}
+}
+
+func TestTopSongsWithNonPositiveCountReturnsNothing(t *testing.T) {
+	provider := &neteaseMetadataProvider{}
+	for _, count := range []int32{0, -1} {
+		response, err := provider.GetArtistTopSongs(metadata.TopSongsRequest{Name: "Artist", Count: count})
+		if err != nil || response != nil {
+			t.Errorf("GetArtistTopSongs(count=%d) = (%v, %v), want (nil, nil)", count, response, err)
+		}
+	}
+}
