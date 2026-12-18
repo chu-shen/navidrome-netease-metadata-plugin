@@ -17,9 +17,17 @@ var matchScopeLabels = map[string]string{
 
 // topSongEntry is one NetEase chart row before library matching.
 type topSongEntry struct {
+	Rank       int
 	Title      string
 	Artists    []string
+	Album      string
 	DurationMs int
+}
+
+type topSongMatch struct {
+	Songs             []librarySong
+	Missing           []topSongEntry
+	OtherVersionsOnly []topSongEntry
 }
 
 type titleParts struct {
@@ -542,10 +550,9 @@ func rankCandidates(entry topSongEntry, source titleParts, candidates []libraryS
 
 // matchTopSongsToLibrary matches chart rows to library songs. scope="best"
 // returns one best song per chart row; scope="all" adds every matching version
-// and copy of the same work after those best matches. Returned song IDs are
-// used directly in SongRef.ID so Navidrome resolves each result to the chosen
-// media file.
-func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, artistName, scope string) []librarySong {
+// and copy of the same work after those best matches. It also classifies chart
+// rows that have no local version or only other versions.
+func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, artistName, scope string) topSongMatch {
 	entryParts := make([]titleParts, len(entries))
 	workOrder := make([]string, 0)
 	works := make(map[string]bool)
@@ -595,9 +602,26 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 		}
 	}
 
-	used := make(map[string]bool)
-	matched := make([]librarySong, 0, len(candidates))
+	match := topSongMatch{Songs: make([]librarySong, 0, len(candidates))}
+	for index := range entries {
+		ranked := rankedByEntry[index]
+		if len(ranked) == 0 {
+			match.Missing = append(match.Missing, entries[index])
+			continue
+		}
+		hasChartedVersion := false
+		for _, candidate := range ranked {
+			if candidate.versionMatch {
+				hasChartedVersion = true
+				break
+			}
+		}
+		if !hasChartedVersion {
+			match.OtherVersionsOnly = append(match.OtherVersionsOnly, entries[index])
+		}
+	}
 
+	used := make(map[string]bool)
 	// Reserve one match per chart row first. Extra versions and copies must not
 	// use up the slots that belong to other rows when the result is capped.
 	for index := range entries {
@@ -606,21 +630,20 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 				continue
 			}
 			used[candidate.song.ID] = true
-			matched = append(matched, candidate.song)
+			match.Songs = append(match.Songs, candidate.song)
 			break
 		}
 	}
-	if scope != "all" {
-		return matched
-	}
-	for index := range entries {
-		for _, candidate := range rankedByEntry[index] {
-			if used[candidate.song.ID] {
-				continue
+	if scope == "all" {
+		for index := range entries {
+			for _, candidate := range rankedByEntry[index] {
+				if used[candidate.song.ID] {
+					continue
+				}
+				used[candidate.song.ID] = true
+				match.Songs = append(match.Songs, candidate.song)
 			}
-			used[candidate.song.ID] = true
-			matched = append(matched, candidate.song)
 		}
 	}
-	return matched
+	return match
 }

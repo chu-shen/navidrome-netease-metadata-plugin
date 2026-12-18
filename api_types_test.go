@@ -52,6 +52,7 @@ func TestAPIModelsParseLargeIDs(t *testing.T) {
 			"id": 2610709610,
 			"name": "Song",
 			"ar": [{"id": 3000000007, "name": "Guest"}],
+			"al": {"id": 3000000008, "name": "Album T"},
 			"dt": 210000
 		}]
 	}`
@@ -64,5 +65,8 @@ func TestAPIModelsParseLargeIDs(t *testing.T) {
 	}
 	if got := topSongs.Songs[0].Ar[0].ID; got != 3000000007 {
 		t.Errorf("top song artist ID = %d", got)
+	}
+	if got := topSongs.Songs[0].Al.Name; got != "Album T" {
+		t.Errorf("top song album = %q", got)
 	}
 }

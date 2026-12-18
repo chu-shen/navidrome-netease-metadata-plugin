@@ -166,10 +166,10 @@ func scopeTestCase() ([]topSongEntry, []librarySong) {
 	return entries, candidates
 }
 
-func matchIDs(matches []librarySong) []string {
-	ids := make([]string, 0, len(matches))
-	for _, match := range matches {
-		ids = append(ids, match.ID)
+func matchIDs(matches topSongMatch) []string {
+	ids := make([]string, 0, len(matches.Songs))
+	for _, song := range matches.Songs {
+		ids = append(ids, song.ID)
 	}
 	return ids
 }
@@ -236,11 +236,36 @@ func TestPlaylistNameIsFixedAndSanitized(t *testing.T) {
 func TestPlaylistCommentContainsBasics(t *testing.T) {
 	entries, candidates := scopeTestCase()
 	matches := matchTopSongsToLibrary(entries, candidates, "Artist", "all")
-	comment := buildPlaylistComment("Artist", "all", len(entries), len(matches))
+	comment := buildPlaylistComment("Artist", "all", len(entries), len(matches.Songs), matches)
 	for _, expected := range []string{"Artist", "NetEase Cloud Music", "匹配方式：all", "写入 5 首", "生成时间："} {
 		if !strings.Contains(comment, expected) {
 			t.Errorf("comment missing %q:\n%s", expected, comment)
 		}
+	}
+}
+
+func TestPlaylistCommentListsMissingSongs(t *testing.T) {
+	entries := []topSongEntry{
+		{Rank: 1, Title: "Found", Artists: []string{"Artist"}, Album: "Album F", DurationMs: 200000},
+		{Rank: 2, Title: "Gone", Artists: []string{"Artist", "Guest"}, Album: "Album G", DurationMs: 200000},
+		{Rank: 3, Title: "Other (Live)", Artists: []string{"Artist"}, Album: "Album O", DurationMs: 200000},
+	}
+	candidates := []librarySong{
+		{ID: "found", Title: "Found", Artist: "Artist", Duration: 200},
+		{ID: "other", Title: "Other", Artist: "Artist", Duration: 200},
+	}
+	match := matchTopSongsToLibrary(entries, candidates, "Artist", "best")
+	comment := buildPlaylistComment("Artist", "best", len(entries), len(match.Songs), match)
+	for _, expected := range []string{
+		"完全缺失（本地无该艺术家的任何版本）：\n1. #2 Gone — Artist / Guest — 专辑：Album G\n",
+		"榜单版本缺失，但本地有同作品其它版本：\n1. #3 Other (Live) — Artist — 专辑：Album O\n",
+	} {
+		if !strings.Contains(comment, expected) {
+			t.Errorf("comment missing %q:\n%s", expected, comment)
+		}
+	}
+	if strings.Contains(comment, "#1 Found") {
+		t.Errorf("matched entry listed as missing:\n%s", comment)
 	}
 }
 

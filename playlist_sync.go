@@ -92,7 +92,7 @@ func addSongIDs(params url.Values, ids []string) {
 	}
 }
 
-func buildPlaylistComment(artist, scope string, sourceCount, matchedCount int) string {
+func buildPlaylistComment(artist, scope string, sourceCount, matchedCount int, match topSongMatch) string {
 	name := cleanDisplayName(artist)
 	if name == "" {
 		name = artist
@@ -102,9 +102,33 @@ func buildPlaylistComment(artist, scope string, sourceCount, matchedCount int) s
 	b.WriteString("来源：NetEase Cloud Music /artist/top/song\n")
 	fmt.Fprintf(&b, "匹配方式：%s\n", matchScopeLabel(scope))
 	fmt.Fprintf(&b, "榜单：取 %d 首；写入 %d 首\n", sourceCount, matchedCount)
+	writeMissingEntries(&b, "完全缺失（本地无该艺术家的任何版本）：", match.Missing)
+	writeMissingEntries(&b, "榜单版本缺失，但本地有同作品其它版本：", match.OtherVersionsOnly)
+	if len(match.Missing) > 0 || len(match.OtherVersionsOnly) > 0 {
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "生成时间：%s\n", time.Now().Format("2006-01-02 15:04:05 -07:00"))
 	b.WriteString("说明：点击“热门歌曲”时由 Navidrome NetEase 插件同步；再次播放会按设置更新。\n")
 	return b.String()
+}
+
+func writeMissingEntries(b *strings.Builder, heading string, entries []topSongEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	b.WriteString("\n")
+	b.WriteString(heading)
+	b.WriteString("\n")
+	for i, entry := range entries {
+		fmt.Fprintf(b, "%d. #%d %s", i+1, entry.Rank, entry.Title)
+		if len(entry.Artists) > 0 {
+			b.WriteString(" — " + strings.Join(entry.Artists, " / "))
+		}
+		if entry.Album != "" {
+			b.WriteString(" — 专辑：" + entry.Album)
+		}
+		b.WriteString("\n")
+	}
 }
 
 func setPlaylistComment(username, playlistID, comment string) error {

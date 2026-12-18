@@ -129,17 +129,9 @@ type artistDesc struct {
 }
 
 type artistTopSongsV2 struct {
-	Songs []struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
-		Ar   []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-		} `json:"ar"`
-		Dt int `json:"dt"`
-	} `json:"songs"`
-	More bool `json:"more"`
-	Code int  `json:"code"`
+	Songs []neteaseSong `json:"songs"`
+	More  bool          `json:"more"`
+	Code  int           `json:"code"`
 }
 
 type albumDetail struct {
@@ -250,14 +242,16 @@ func (p *neteaseMetadataProvider) fetchArtistTopSongEntries(name string, count i
 	}
 
 	entries := make([]topSongEntry, 0, count)
-	for _, s := range topSongs.Songs[:count] {
+	for index, s := range topSongs.Songs[:count] {
 		artistNames := make([]string, 0, len(s.Ar))
 		for _, ar := range s.Ar {
 			artistNames = append(artistNames, ar.Name)
 		}
 		entries = append(entries, topSongEntry{
+			Rank:       index + 1,
 			Title:      s.Name,
 			Artists:    artistNames,
+			Album:      s.Al.Name,
 			DurationMs: s.Dt,
 		})
 	}
@@ -303,10 +297,11 @@ func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest
 		return &metadata.TopSongsResponse{Songs: original}, nil
 	}
 	scope := matchScope()
-	matched := matchTopSongsToLibrary(entries, candidates, req.Name, scope)
-	if len(matched) > count {
-		matched = matched[:count]
+	result := matchTopSongsToLibrary(entries, candidates, req.Name, scope)
+	if len(result.Songs) > count {
+		result.Songs = result.Songs[:count]
 	}
+	matched := result.Songs
 	if len(matched) == 0 {
 		pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: no library matches for %q; returning original top songs", req.Name))
 		return &metadata.TopSongsResponse{Songs: original}, nil
@@ -317,7 +312,7 @@ func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest
 		if adminErr != nil {
 			pdk.Log(pdk.LogError, "netease: playlist sync skipped: "+adminErr.Error())
 		} else {
-			comment := buildPlaylistComment(req.Name, scope, len(entries), len(matched))
+			comment := buildPlaylistComment(req.Name, scope, len(entries), len(matched), result)
 			action, err := syncTopSongsPlaylist(admin, req.Name, comment, matched)
 			if err != nil {
 				pdk.Log(pdk.LogError, "netease: playlist sync failed: "+err.Error())
