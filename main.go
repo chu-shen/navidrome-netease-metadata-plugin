@@ -76,7 +76,7 @@ type searchResult struct {
 }
 
 type neteaseArtist struct {
-	ID        int      `json:"id"`
+	ID        int64    `json:"id"`
 	Name      string   `json:"name"`
 	PicURL    string   `json:"picUrl"`
 	Img1v1URL string   `json:"img1v1Url"`
@@ -86,14 +86,14 @@ type neteaseArtist struct {
 }
 
 type neteaseSong struct {
-	ID   int    `json:"id"`
+	ID   int64  `json:"id"`
 	Name string `json:"name"`
 	Ar   []struct {
-		ID   int    `json:"id"`
+		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	} `json:"ar"`
 	Al struct {
-		ID     int    `json:"id"`
+		ID     int64  `json:"id"`
 		Name   string `json:"name"`
 		PicURL string `json:"picUrl"`
 	} `json:"al"`
@@ -101,12 +101,12 @@ type neteaseSong struct {
 }
 
 type neteaseAlbum struct {
-	ID         int    `json:"id"`
+	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	PicURL     string `json:"picUrl"`
 	BlurPicURL string `json:"blurPicUrl"`
 	Artist     struct {
-		ID   int    `json:"id"`
+		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	} `json:"artist"`
 	Description string `json:"description"`
@@ -130,10 +130,10 @@ type artistDesc struct {
 
 type artistTopSongsV2 struct {
 	Songs []struct {
-		ID   int    `json:"id"`
+		ID   int64  `json:"id"`
 		Name string `json:"name"`
 		Ar   []struct {
-			ID   int    `json:"id"`
+			ID   int64  `json:"id"`
 			Name string `json:"name"`
 		} `json:"ar"`
 		Dt int `json:"dt"`
@@ -183,7 +183,7 @@ func (p *neteaseMetadataProvider) GetArtistBiography(req metadata.ArtistRequest)
 	}
 
 	var desc artistDesc
-	descURL := fmt.Sprintf("%s/artist/desc?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(artists[0].ID)))
+	descURL := fmt.Sprintf("%s/artist/desc?id=%s", baseURL(), url.QueryEscape(strconv.FormatInt(artists[0].ID, 10)))
 	pdk.Log(pdk.LogDebug, "netease: fetching biography: "+descURL)
 	if err := httpGetJSON(descURL, &desc); err != nil {
 		pdk.Log(pdk.LogDebug, "netease: /artist/desc failed: "+fmt.Sprint(err))
@@ -234,7 +234,7 @@ func (p *neteaseMetadataProvider) fetchArtistTopSongEntries(name string, count i
 	}
 
 	var topSongs artistTopSongsV2
-	topURL := fmt.Sprintf("%s/artist/top/song?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(artists[0].ID)))
+	topURL := fmt.Sprintf("%s/artist/top/song?id=%s", baseURL(), url.QueryEscape(strconv.FormatInt(artists[0].ID, 10)))
 	if err := httpGetJSON(topURL, &topSongs); err != nil {
 		return nil, err
 	}
@@ -363,7 +363,7 @@ func (p *neteaseMetadataProvider) GetArtistImages(req metadata.ArtistRequest) (*
 	var detailErr error
 	if picURL == "" {
 		var detail artistDetail
-		detURL := fmt.Sprintf("%s/artist/detail?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(artist.ID)))
+		detURL := fmt.Sprintf("%s/artist/detail?id=%s", baseURL(), url.QueryEscape(strconv.FormatInt(artist.ID, 10)))
 		if err := httpGetJSON(detURL, &detail); err != nil {
 			detailErr = fmt.Errorf("fetch NetEase artist detail: %w", err)
 		} else if detail.Code != 200 {
@@ -404,7 +404,7 @@ func (p *neteaseMetadataProvider) GetAlbumInfo(req metadata.AlbumRequest) (*meta
 	}
 
 	var detail albumDetail
-	detURL := fmt.Sprintf("%s/album?id=%s", baseURL(), url.QueryEscape(strconv.Itoa(albums[0].ID)))
+	detURL := fmt.Sprintf("%s/album?id=%s", baseURL(), url.QueryEscape(strconv.FormatInt(albums[0].ID, 10)))
 	if err := httpGetJSON(detURL, &detail); err != nil {
 		return nil, fmt.Errorf("fetch NetEase album: %w", err)
 	}
