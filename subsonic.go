@@ -182,7 +182,11 @@ func librarySongsForEntries(username string, entries []topSongEntry) ([]libraryS
 	seenTitle := make(map[string]bool)
 	var songs []librarySong
 	for _, entry := range entries {
-		query := strings.TrimSpace(composeVoicedKana(entry.Title))
+		query := strings.TrimSpace(parseTitle(entry.Title).CoreText)
+		if query == "" {
+			query = strings.TrimSpace(entry.Title)
+		}
+		query = composeVoicedKana(query)
 		if query == "" || seenTitle[query] {
 			continue
 		}

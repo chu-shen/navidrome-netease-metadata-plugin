@@ -79,6 +79,9 @@ func TestTitleMatchAllowsAnnotationOnOneSide(t *testing.T) {
 	if got := titleMatchScore(source, candidate); got != 70 {
 		t.Fatalf("annotated title score = %d, want 70", got)
 	}
+	if source.CoreText != "ここにいる" {
+		t.Fatalf("annotated title query = %q, want ここにいる", source.CoreText)
+	}
 	if got := titleMatchScore(parseTitle("Song (Part 1)"), parseTitle("Song (Part 2)")); got != 0 {
 		t.Fatalf("different parenthetical titles scored %d, want 0", got)
 	}
@@ -214,6 +217,43 @@ func TestAiobahnTopSongVariantsMatch(t *testing.T) {
 	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Aiobahn", "best", 0))
 	if len(got) != 2 || got[0] != "mermaid" || got[1] != "here" {
 		t.Fatalf("Aiobahn variant matches = %v, want [mermaid here]", got)
+	}
+}
+
+func TestKiraPataShiningMatchesFromCredit(t *testing.T) {
+	entries := []topSongEntry{{
+		Title:      "Kira・pata・shining (Aiobahn Ver.)",
+		Artists:    []string{"Aiobahn", "STAR☆ANIS"},
+		DurationMs: 255036,
+	}}
+	candidates := []librarySong{
+		{ID: "disc2", Title: "Kira.pata.shining", Artist: "すなお from STAR☆ANIS", Duration: 128},
+		{ID: "disc6", Title: "Kira.pata.shining", Artist: "すなお from STAR☆ANIS", Duration: 232},
+	}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Aiobahn", "best", 0))
+	if len(got) != 1 || got[0] != "disc6" {
+		t.Fatalf("Kira.pata.shining matches = %v, want [disc6]", got)
+	}
+	if query := parseTitle(entries[0].Title).CoreText; query != "Kira・pata・shining" {
+		t.Fatalf("Kira.pata.shining title query = %q", query)
+	}
+}
+
+func TestPetricoreMatchesCharacterCredit(t *testing.T) {
+	entries := []topSongEntry{{
+		Title:      "ペトリコールを渡って (Prod. Aiobahn)",
+		Artists:    []string{"電音部", "Aiobahn", "シスター・クレア"},
+		DurationMs: 242764,
+	}}
+	candidates := []librarySong{{
+		ID:       "petricore",
+		Title:    "ペトリコールを渡って (Prod.Aiobahn)",
+		Artist:   "瀬戸海月(CV.シスター・クレア)",
+		Duration: 243,
+	}}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Aiobahn", "best", 0))
+	if len(got) != 1 || got[0] != "petricore" {
+		t.Fatalf("petricore matches = %v, want [petricore]", got)
 	}
 }
 

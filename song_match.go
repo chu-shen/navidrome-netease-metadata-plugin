@@ -31,10 +31,11 @@ type topSongMatch struct {
 }
 
 type titleParts struct {
-	Raw     string
-	Base    string
-	Version string
-	Core    string
+	Raw      string
+	Base     string
+	Version  string
+	Core     string
+	CoreText string
 }
 
 func normalizeMatchScope(value string) string {
@@ -288,6 +289,7 @@ var featuredSuffixSeparators = []string{" featuring ", " feat. ", " feat.", " fe
 var artistCreditSeparators = []string{
 	" featuring", "starring", "c.v.", "cv :", "cv-", "cv:", "cv.", "cv",
 	"vo.", " feat", "feat.", " ft", "ft.", " with ", " x ",
+	" from ",
 	"・", ",", "，", "、", ";", "：", "(", "（", ")", "）", "/", "／",
 	"&", "×", "＝",
 }
@@ -431,7 +433,7 @@ func parseTitle(title string) titleParts {
 	if len(unique) > 0 {
 		version = strings.Join(unique, "|")
 	}
-	return titleParts{Raw: raw, Base: base, Version: version, Core: core}
+	return titleParts{Raw: raw, Base: base, Version: version, Core: core, CoreText: strings.TrimSpace(coreText)}
 }
 
 func baseMatchScore(sourceBase, candidateBase string) int {
@@ -523,6 +525,15 @@ func artistNameMatches(name, targetKey string) bool {
 	if compact(name) == targetKey {
 		return true
 	}
+	for _, part := range splitArtistCredits(name) {
+		if compact(part) == targetKey {
+			return true
+		}
+	}
+	return false
+}
+
+func splitArtistCredits(name string) []string {
 	lower := strings.ToLower(stripFeaturedBracketCredits(name))
 	for _, separator := range featuredSuffixSeparators {
 		lower = strings.ReplaceAll(lower, separator, "\x00")
@@ -530,12 +541,24 @@ func artistNameMatches(name, targetKey string) bool {
 	for _, separator := range artistCreditSeparators {
 		lower = strings.ReplaceAll(lower, separator, "\x00")
 	}
-	for _, part := range strings.Split(lower, "\x00") {
-		if compact(part) == targetKey {
-			return true
+	return strings.Split(lower, "\x00")
+}
+
+// artistMatchKeys also exposes the individual parts of a combined artist name.
+// This lets a target such as シスター・クレア match a local credit that splits
+// on the same separator.
+func artistMatchKeys(name string) []string {
+	keys := make([]string, 0, 4)
+	if key := compact(name); key != "" {
+		keys = append(keys, key)
+	}
+	for _, part := range splitArtistCredits(name) {
+		key := compact(part)
+		if len([]rune(key)) >= 3 {
+			keys = append(keys, key)
 		}
 	}
-	return false
+	return keys
 }
 
 func isLosslessSuffix(suffix string) bool {
@@ -690,9 +713,7 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 	for index, entry := range entries {
 		keys := make([]string, 0, len(entry.Artists)+1)
 		for _, name := range entry.Artists {
-			if key := compact(name); key != "" {
-				keys = append(keys, key)
-			}
+			keys = append(keys, artistMatchKeys(name)...)
 		}
 		if targetKey != "" {
 			keys = append(keys, targetKey)
