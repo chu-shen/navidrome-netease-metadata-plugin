@@ -14,13 +14,24 @@ import (
 
 const playlistNamePrefix = "热门歌曲·"
 
-func syncPlaylistEnabled() bool {
-	raw, ok := pdk.GetConfig("SyncPlaylist")
+func configBool(key string, fallback bool) bool {
+	raw, ok := pdk.GetConfig(key)
 	if !ok {
-		return false
+		return fallback
 	}
-	enabled, err := strconv.ParseBool(strings.TrimSpace(raw))
-	return err == nil && enabled
+	value, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func syncPlaylistEnabled() bool {
+	return configBool("SyncPlaylist", false)
+}
+
+func includePartialMatches() bool {
+	return configBool("IncludePartialMatches", true)
 }
 
 func cleanDisplayName(value string) string {
@@ -92,7 +103,7 @@ func addSongIDs(params url.Values, ids []string) {
 	}
 }
 
-func buildPlaylistComment(artist, scope string, sourceCount, matchedCount int, match topSongMatch) string {
+func buildPlaylistComment(artist, scope string, sourceCount, matchedCount int, match topSongMatch, includePartial bool) string {
 	name := cleanDisplayName(artist)
 	if name == "" {
 		name = artist
@@ -102,15 +113,43 @@ func buildPlaylistComment(artist, scope string, sourceCount, matchedCount int, m
 	b.WriteString("来源：NetEase Cloud Music /artist/top/song\n")
 	fmt.Fprintf(&b, "匹配方式：%s\n", matchScopeLabel(scope))
 	fmt.Fprintf(&b, "榜单：取 %d 首；写入 %d 首\n", sourceCount, matchedCount)
-	if len(match.Missing) > 0 || len(match.OtherVersionsOnly) > 0 {
-		b.WriteString("\n缺失清单（#排名｜歌名｜歌手｜专辑）\n")
-		writeMissingEntries(&b, "完全缺失（本地无该艺术家的任何版本）：", match.Missing)
-		writeMissingEntries(&b, "榜单版本缺失，但本地有同作品其它版本：", match.OtherVersionsOnly)
+	if len(match.Partial) > 0 || len(match.Missing) > 0 {
+		b.WriteString("\n")
+		if len(match.Partial) > 0 {
+			status := "已加入歌单，供核对"
+			if !includePartial {
+				status = "未加入歌单，仅供参考"
+			}
+			fmt.Fprintf(&b, "部分匹配（%s；#排名｜榜单标题｜本地标题｜本地歌手｜原因）：\n", status)
+			for _, item := range match.Partial {
+				fmt.Fprintf(&b, "#%d｜%s｜%s｜%s｜%s\n", item.Entry.Rank, item.Entry.Title, item.Song.Title, item.Song.Artist, partialReason(item))
+			}
+		}
+		if len(match.Missing) > 0 {
+			if len(match.Partial) > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString("缺失清单（#排名｜歌名｜歌手｜专辑）\n")
+			writeMissingEntries(&b, "完全缺失（本地无该艺术家的任何版本）：", match.Missing)
+		}
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "生成时间：%s\n", time.Now().Format("2006-01-02 15:04:05 -07:00"))
 	b.WriteString("说明：点击“热门歌曲”时由 Navidrome NetEase 插件同步；再次播放会按设置更新。\n")
 	return b.String()
+}
+
+func partialReason(item partialTopSong) string {
+	switch {
+	case item.TitlePartial && item.ArtistPartial:
+		return "标题/版本、艺术家不完全一致"
+	case item.TitlePartial:
+		return "标题/版本不完全一致"
+	case item.ArtistPartial:
+		return "艺术家不完全一致"
+	default:
+		return "不完全一致"
+	}
 }
 
 func writeMissingEntries(b *strings.Builder, heading string, entries []topSongEntry) {

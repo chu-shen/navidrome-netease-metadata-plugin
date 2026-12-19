@@ -297,18 +297,16 @@ func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest
 		return &metadata.TopSongsResponse{Songs: original}, nil
 	}
 	scope := matchScope()
-	result := matchTopSongsToLibrary(entries, candidates, req.Name, scope, count)
-	if len(result.Missing) > 0 || len(result.OtherVersionsOnly) > 0 {
-		gaps := make([]topSongEntry, 0, len(result.Missing)+len(result.OtherVersionsOnly))
-		gaps = append(gaps, result.Missing...)
-		gaps = append(gaps, result.OtherVersionsOnly...)
-		extra, titleErr := librarySongsForEntries(username, gaps)
+	partials := includePartialMatches()
+	result := matchTopSongsToLibrary(entries, candidates, req.Name, scope, count, partials)
+	if len(result.Unmatched) > 0 {
+		extra, titleErr := librarySongsForEntries(username, result.Unmatched)
 		if titleErr != nil {
 			pdk.Log(pdk.LogError, "netease: title search failed: "+titleErr.Error())
 		}
 		if len(extra) > 0 {
 			candidates = append(candidates, extra...)
-			result = matchTopSongsToLibrary(entries, candidates, req.Name, scope, count)
+			result = matchTopSongsToLibrary(entries, candidates, req.Name, scope, count, partials)
 		}
 	}
 	matched := result.Songs
@@ -322,7 +320,7 @@ func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest
 		if adminErr != nil {
 			pdk.Log(pdk.LogError, "netease: playlist sync skipped: "+adminErr.Error())
 		} else {
-			comment := buildPlaylistComment(req.Name, scope, len(entries), len(matched), result)
+			comment := buildPlaylistComment(req.Name, scope, len(entries), len(matched), result, partials)
 			action, err := syncTopSongsPlaylist(admin, req.Name, comment, matched)
 			if err != nil {
 				pdk.Log(pdk.LogError, "netease: playlist sync failed: "+err.Error())

@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
 )
@@ -24,10 +25,21 @@ type topSongEntry struct {
 	DurationMs int
 }
 
+// topSongMatch is the result of matching chart rows to library songs. Partial
+// holds the chosen non-strict match for rows without a strict match. Unmatched
+// holds rows without a strict candidate so callers can retry a title search.
 type topSongMatch struct {
-	Songs             []librarySong
-	Missing           []topSongEntry
-	OtherVersionsOnly []topSongEntry
+	Songs     []librarySong
+	Missing   []topSongEntry
+	Partial   []partialTopSong
+	Unmatched []topSongEntry
+}
+
+type partialTopSong struct {
+	Entry         topSongEntry
+	Song          librarySong
+	TitlePartial  bool
+	ArtistPartial bool
 }
 
 type titleParts struct {
@@ -62,7 +74,7 @@ func matchScopeLabel(scope string) string {
 	return scope
 }
 
-func compact(value string) string {
+func normalizeText(value string) string {
 	if strings.ContainsAny(value, "\u3099\u309A") {
 		value = composeVoicedKana(value)
 	}
@@ -71,7 +83,14 @@ func compact(value string) string {
 		if r >= 0xFF01 && r <= 0xFF5E {
 			r -= 0xFEE0
 		}
-		r = unicode.ToLower(r)
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}
+
+func compact(value string) string {
+	var b strings.Builder
+	for _, r := range normalizeText(value) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		}
@@ -159,17 +178,6 @@ func isFeaturedGroup(inner string) bool {
 		}
 	}
 	return false
-}
-
-func featuredCreditText(inner string) string {
-	trimmed := strings.TrimSpace(inner)
-	lower := strings.ToLower(trimmed)
-	for _, prefix := range []string{"featuring ", "feat.", "feat ", "ft.", "ft "} {
-		if strings.HasPrefix(lower, prefix) {
-			return strings.TrimSpace(trimmed[len(prefix):])
-		}
-	}
-	return trimmed
 }
 
 func canonicalVersionLabel(label string) string {
@@ -281,19 +289,6 @@ func stripOneVersionSuffix(text string) (string, string, bool) {
 
 var featuredSuffixSeparators = []string{" featuring ", " feat. ", " feat.", " feat ", " ft. ", " ft.", " ft "}
 
-// artistCreditSeparators are the extra separators recognized in artist
-// credits, covering common collaboration and role labels. Navidrome may
-// already have split these at scan time; repeating the split here keeps
-// matching working for tags it did not split. They apply to artist credits
-// only, never to titles.
-var artistCreditSeparators = []string{
-	" featuring", "starring", "c.v.", "cv :", "cv-", "cv:", "cv.", "cv",
-	"vo.", " feat", "feat.", " ft", "ft.", " with ", " x ",
-	" from ",
-	"・", ",", "，", "、", ";", "：", "(", "（", ")", "）", "/", "／",
-	"&", "×", "＝",
-}
-
 func lastIndexFold(text, needle string) int {
 	if needle == "" {
 		return -1
@@ -321,60 +316,6 @@ func stripOneFeaturedSuffix(text string) (string, bool) {
 		return text, false
 	}
 	return candidate, true
-}
-
-func stripFeaturedBracketCredits(name string) string {
-	var b strings.Builder
-	runes := []rune(name)
-	for i := 0; i < len(runes); {
-		opener := runes[i]
-		var closer rune
-		switch opener {
-		case '(':
-			closer = ')'
-		case '（':
-			closer = '）'
-		case '[':
-			closer = ']'
-		case '【':
-			closer = '】'
-		case '{':
-			closer = '}'
-		case '〔':
-			closer = '〕'
-		default:
-			b.WriteRune(opener)
-			i++
-			continue
-		}
-		depth := 0
-		end := -1
-		for j := i; j < len(runes); j++ {
-			if runes[j] == opener {
-				depth++
-			} else if runes[j] == closer {
-				depth--
-				if depth == 0 {
-					end = j
-					break
-				}
-			}
-		}
-		if end < 0 {
-			b.WriteRune(opener)
-			i++
-			continue
-		}
-		inner := string(runes[i+1 : end])
-		if isFeaturedGroup(inner) {
-			b.WriteRune('\x00')
-			b.WriteString(featuredCreditText(inner))
-		} else {
-			b.WriteString(string(runes[i : end+1]))
-		}
-		i = end + 1
-	}
-	return b.String()
 }
 
 // parseTitle separates a work title from common trailing version markers.
@@ -495,70 +436,84 @@ func titleCoreMatch(source, candidate titleParts) bool {
 		(candidate.Core != "" && candidate.Core == source.Base)
 }
 
-func songHasArtist(song librarySong, targetKey string) bool {
-	if targetKey == "" {
-		return false
-	}
+func libraryArtistNames(song librarySong) []string {
 	names := make([]string, 0, 2+len(song.Artists))
 	names = append(names, song.Artist, song.DisplayArtist)
 	for _, artist := range song.Artists {
 		names = append(names, artist.Name)
 	}
-	for _, name := range names {
-		if artistNameMatches(name, targetKey) {
+	return names
+}
+
+// songHasArtist reports an exact compact-name match against a track credit.
+func songHasArtist(song librarySong, targetKey string) bool {
+	if targetKey == "" {
+		return false
+	}
+	for _, name := range libraryArtistNames(song) {
+		if compact(name) == targetKey {
 			return true
 		}
 	}
 	return false
 }
 
-func songHasAnyArtist(song librarySong, artistKeys []string) bool {
-	for _, key := range artistKeys {
-		if songHasArtist(song, key) {
+// artistCreditContains reports whether target appears as a whole credit inside
+// name. It is a partial-match signal, not an exact identity.
+func artistCreditContains(name, target string) bool {
+	target = strings.TrimSpace(target)
+	if len([]rune(target)) < 3 {
+		return false
+	}
+	lowerName := normalizeText(name)
+	lowerTarget := normalizeText(target)
+	for offset := 0; offset < len(lowerName); {
+		index := strings.Index(lowerName[offset:], lowerTarget)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		if hasCreditBoundaryBefore(lowerName, start) && hasCreditBoundaryAfter(lowerName, start+len(lowerTarget)) {
 			return true
 		}
+		offset = start + 1
 	}
 	return false
 }
 
-func artistNameMatches(name, targetKey string) bool {
-	if compact(name) == targetKey {
+func hasCreditBoundaryBefore(value string, index int) bool {
+	if index == 0 {
 		return true
 	}
-	for _, part := range splitArtistCredits(name) {
-		if compact(part) == targetKey {
+	before, _ := utf8.DecodeLastRuneInString(value[:index])
+	return !unicode.IsLetter(before) && !unicode.IsDigit(before)
+}
+
+func hasCreditBoundaryAfter(value string, index int) bool {
+	if index >= len(value) {
+		return true
+	}
+	after, _ := utf8.DecodeRuneInString(value[index:])
+	return !unicode.IsLetter(after) && !unicode.IsDigit(after)
+}
+
+// songMatchesEntryArtists accepts exact credits for the requested artist or
+// any artist credited on the chart row, plus a boundary-checked substring
+// fallback for combined credits such as "すなお from STAR☆ANIS".
+func songMatchesEntryArtists(song librarySong, entryArtists []string) bool {
+	for _, name := range entryArtists {
+		if key := compact(name); key != "" && songHasArtist(song, key) {
 			return true
 		}
 	}
-	return false
-}
-
-func splitArtistCredits(name string) []string {
-	lower := strings.ToLower(stripFeaturedBracketCredits(name))
-	for _, separator := range featuredSuffixSeparators {
-		lower = strings.ReplaceAll(lower, separator, "\x00")
-	}
-	for _, separator := range artistCreditSeparators {
-		lower = strings.ReplaceAll(lower, separator, "\x00")
-	}
-	return strings.Split(lower, "\x00")
-}
-
-// artistMatchKeys also exposes the individual parts of a combined artist name.
-// This lets a target such as シスター・クレア match a local credit that splits
-// on the same separator.
-func artistMatchKeys(name string) []string {
-	keys := make([]string, 0, 4)
-	if key := compact(name); key != "" {
-		keys = append(keys, key)
-	}
-	for _, part := range splitArtistCredits(name) {
-		key := compact(part)
-		if len([]rune(key)) >= 3 {
-			keys = append(keys, key)
+	for _, target := range entryArtists {
+		for _, name := range libraryArtistNames(song) {
+			if artistCreditContains(name, target) {
+				return true
+			}
 		}
 	}
-	return keys
+	return false
 }
 
 func isLosslessSuffix(suffix string) bool {
@@ -578,12 +533,15 @@ func qualityRank(song librarySong) int64 {
 }
 
 type scoredSong struct {
-	song         librarySong
-	score        int
-	diff         int
-	diffKnown    bool
-	quality      int64
-	versionMatch bool
+	song          librarySong
+	score         int
+	diff          int
+	diffKnown     bool
+	quality       int64
+	versionMatch  bool
+	strict        bool
+	titlePartial  bool
+	artistPartial bool
 }
 
 func candidateScore(entry topSongEntry, source, candidate titleParts, song librarySong) (scoredSong, bool) {
@@ -626,6 +584,9 @@ func candidateScore(entry topSongEntry, source, candidate titleParts, song libra
 }
 
 func betterMatch(a, b scoredSong) bool {
+	if a.strict != b.strict {
+		return a.strict
+	}
 	if a.versionMatch != b.versionMatch {
 		return a.versionMatch
 	}
@@ -644,11 +605,19 @@ func betterMatch(a, b scoredSong) bool {
 	return a.song.ID < b.song.ID
 }
 
-func rankCandidates(entry topSongEntry, source titleParts, candidates []librarySong) []scoredSong {
+func titleMatchesStrict(source, candidate titleParts) bool {
+	return source.Base != "" && source.Base == candidate.Base && source.Version == candidate.Version
+}
+
+func rankCandidates(entry topSongEntry, source titleParts, candidates []librarySong, targetKey string) []scoredSong {
 	ranked := make([]scoredSong, 0, len(candidates))
 	for _, candidate := range candidates {
-		scored, ok := candidateScore(entry, source, parseTitle(candidate.Title), candidate)
+		parts := parseTitle(candidate.Title)
+		scored, ok := candidateScore(entry, source, parts, candidate)
 		if ok {
+			scored.titlePartial = !titleMatchesStrict(source, parts)
+			scored.artistPartial = !songHasArtist(candidate, targetKey)
+			scored.strict = !scored.titlePartial && !scored.artistPartial
 			ranked = append(ranked, scored)
 		}
 	}
@@ -660,11 +629,12 @@ func rankCandidates(entry topSongEntry, source titleParts, candidates []libraryS
 
 // matchTopSongsToLibrary matches chart rows to library songs. scope="best"
 // returns one best song per chart row; scope="all" adds every matching version
-// and copy of the same work after those best matches. It also classifies chart
-// rows that have no local version or only other versions. A positive limit
-// caps the number of returned songs. Versions of the same work are adjacent in
-// first-chart-entry order.
-func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, artistName, scope string, limit int) topSongMatch {
+// and copy of the same work after those best matches. Strict matches require
+// an exact normalized title/version and the requested artist; other eligible
+// matches are recorded as partial. A positive limit caps the number of
+// returned songs. Versions of the same work are adjacent in first-chart-entry
+// order.
+func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, artistName, scope string, limit int, includePartial bool) topSongMatch {
 	entryParts := make([]titleParts, len(entries))
 	workOrder := make([]string, 0)
 	works := make(map[string]bool)
@@ -709,16 +679,14 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 		candidatesByWork[workKey] = append(candidatesByWork[workKey], candidate)
 	}
 
-	entryArtistKeys := make([][]string, len(entries))
+	entryArtistNames := make([][]string, len(entries))
 	for index, entry := range entries {
-		keys := make([]string, 0, len(entry.Artists)+1)
-		for _, name := range entry.Artists {
-			keys = append(keys, artistMatchKeys(name)...)
+		names := make([]string, 0, len(entry.Artists)+1)
+		names = append(names, entry.Artists...)
+		if artistName != "" {
+			names = append(names, artistName)
 		}
-		if targetKey != "" {
-			keys = append(keys, targetKey)
-		}
-		entryArtistKeys[index] = keys
+		entryArtistNames[index] = names
 	}
 
 	rankedByEntry := make([][]scoredSong, len(entries))
@@ -730,11 +698,11 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 		pool := candidatesByWork[workKey]
 		eligible := make([]librarySong, 0, len(pool))
 		for _, candidate := range pool {
-			if songHasAnyArtist(candidate, entryArtistKeys[index]) {
+			if songMatchesEntryArtists(candidate, entryArtistNames[index]) {
 				eligible = append(eligible, candidate)
 			}
 		}
-		rankedByEntry[index] = rankCandidates(entries[index], entryParts[index], eligible)
+		rankedByEntry[index] = rankCandidates(entries[index], entryParts[index], eligible, targetKey)
 	}
 
 	match := topSongMatch{Songs: make([]librarySong, 0, len(candidates))}
@@ -742,17 +710,27 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 		ranked := rankedByEntry[index]
 		if len(ranked) == 0 {
 			match.Missing = append(match.Missing, entries[index])
+			match.Unmatched = append(match.Unmatched, entries[index])
 			continue
 		}
-		hasChartedVersion := false
+		hasStrict := false
 		for _, candidate := range ranked {
-			if candidate.versionMatch {
-				hasChartedVersion = true
+			if candidate.strict {
+				hasStrict = true
 				break
 			}
 		}
-		if !hasChartedVersion {
-			match.OtherVersionsOnly = append(match.OtherVersionsOnly, entries[index])
+		if !hasStrict {
+			match.Unmatched = append(match.Unmatched, entries[index])
+			if !includePartial {
+				best := ranked[0]
+				match.Partial = append(match.Partial, partialTopSong{
+					Entry:         entries[index],
+					Song:          best.song,
+					TitlePartial:  best.titlePartial,
+					ArtistPartial: best.artistPartial,
+				})
+			}
 		}
 	}
 
@@ -769,13 +747,21 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 			break
 		}
 		for _, candidate := range rankedByEntry[index] {
-			if used[candidate.song.ID] {
+			if used[candidate.song.ID] || (!includePartial && !candidate.strict) {
 				continue
 			}
 			used[candidate.song.ID] = true
 			workKey := entryParts[index].Base
 			selectedByWork[workKey] = append(selectedByWork[workKey], candidate.song)
 			remaining--
+			if includePartial && !candidate.strict {
+				match.Partial = append(match.Partial, partialTopSong{
+					Entry:         entries[index],
+					Song:          candidate.song,
+					TitlePartial:  candidate.titlePartial,
+					ArtistPartial: candidate.artistPartial,
+				})
+			}
 			break
 		}
 	}
@@ -785,7 +771,7 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 				break
 			}
 			for _, candidate := range rankedByEntry[index] {
-				if used[candidate.song.ID] {
+				if used[candidate.song.ID] || (!includePartial && !candidate.strict) {
 					continue
 				}
 				used[candidate.song.ID] = true
@@ -801,5 +787,8 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 	for _, workKey := range workOrder {
 		match.Songs = append(match.Songs, selectedByWork[workKey]...)
 	}
+	sort.SliceStable(match.Partial, func(i, j int) bool {
+		return match.Partial[i].Entry.Rank < match.Partial[j].Entry.Rank
+	})
 	return match
 }

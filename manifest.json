@@ -45,6 +45,12 @@
           ],
           "default": "best"
         },
+        "IncludePartialMatches": {
+          "type": "boolean",
+          "title": "包含部分匹配",
+          "description": "开启（默认）：标题/版本或艺术家只有部分一致的候选也加入热门歌曲，并在歌单注释中列出原因。关闭：只保留严格匹配。",
+          "default": true
+        },
         "ExistingPlaylistPolicy": {
           "type": "string",
           "title": "已有同名歌单",
