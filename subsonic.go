@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
 )
@@ -130,16 +131,25 @@ func subsonicUser() (string, error) {
 // librarySongsForArtist reads candidate songs from Navidrome's own search API.
 // It does not inspect music directories or depend on the plugin's filesystem.
 func librarySongsForArtist(username, artistName string) ([]librarySong, error) {
+	return librarySongsForQuery(username, artistName, 20000)
+}
+
+// librarySongsForQuery reads up to maxSongs matching songs from Navidrome's
+// own search API.
+func librarySongsForQuery(username, query string, maxSongs int) ([]librarySong, error) {
 	const pageSize = 1000
-	const maxSongs = 20000
 	seen := make(map[string]bool)
 	var songs []librarySong
 	for offset := 0; offset < maxSongs; {
+		limit := pageSize
+		if remaining := maxSongs - offset; remaining < limit {
+			limit = remaining
+		}
 		params := url.Values{}
-		params.Set("query", artistName)
+		params.Set("query", query)
 		params.Set("artistCount", "0")
 		params.Set("albumCount", "0")
-		params.Set("songCount", strconv.Itoa(pageSize))
+		params.Set("songCount", strconv.Itoa(limit))
 		params.Set("songOffset", strconv.Itoa(offset))
 		response, err := subsonicAPI(username, "search3", params)
 		if err != nil {
@@ -157,10 +167,31 @@ func librarySongsForArtist(username, artistName string) ([]librarySong, error) {
 				added++
 			}
 		}
-		if len(batch) < pageSize || added == 0 {
+		if len(batch) < limit || added == 0 {
 			break
 		}
 		offset += len(batch)
+	}
+	return songs, nil
+}
+
+// librarySongsForEntries searches the library by chart title so a track whose
+// local credit only names a collaborating artist is still considered.
+func librarySongsForEntries(username string, entries []topSongEntry) ([]librarySong, error) {
+	const titleSearchLimit = 200
+	seenTitle := make(map[string]bool)
+	var songs []librarySong
+	for _, entry := range entries {
+		query := strings.TrimSpace(composeVoicedKana(entry.Title))
+		if query == "" || seenTitle[query] {
+			continue
+		}
+		seenTitle[query] = true
+		found, err := librarySongsForQuery(username, query, titleSearchLimit)
+		if err != nil {
+			return songs, err
+		}
+		songs = append(songs, found...)
 	}
 	return songs, nil
 }

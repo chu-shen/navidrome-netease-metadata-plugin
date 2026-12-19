@@ -298,6 +298,19 @@ func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest
 	}
 	scope := matchScope()
 	result := matchTopSongsToLibrary(entries, candidates, req.Name, scope, count)
+	if len(result.Missing) > 0 || len(result.OtherVersionsOnly) > 0 {
+		gaps := make([]topSongEntry, 0, len(result.Missing)+len(result.OtherVersionsOnly))
+		gaps = append(gaps, result.Missing...)
+		gaps = append(gaps, result.OtherVersionsOnly...)
+		extra, titleErr := librarySongsForEntries(username, gaps)
+		if titleErr != nil {
+			pdk.Log(pdk.LogError, "netease: title search failed: "+titleErr.Error())
+		}
+		if len(extra) > 0 {
+			candidates = append(candidates, extra...)
+			result = matchTopSongsToLibrary(entries, candidates, req.Name, scope, count)
+		}
+	}
 	matched := result.Songs
 	if len(matched) == 0 {
 		pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: no library matches for %q; returning original top songs", req.Name))

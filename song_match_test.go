@@ -52,6 +52,38 @@ func TestTitleMatchScore(t *testing.T) {
 	}
 }
 
+func TestTitleMatchComposesCombiningKana(t *testing.T) {
+	source := parseTitle("深淵のマーメイト\u3099")
+	candidate := parseTitle("深淵のマーメイド")
+	if source.Base != "深淵のマーメイド" || candidate.Base != "深淵のマーメイド" {
+		t.Fatalf("bases = %q / %q", source.Base, candidate.Base)
+	}
+	if got := titleMatchScore(source, candidate); got != 100 {
+		t.Fatalf("combining kana title score = %d, want 100", got)
+	}
+	for _, test := range []struct{ in, want string }{
+		{"ト\u3099", "ド"},
+		{"は\u309A", "ぱ"},
+		{"ウ\u3099", "ヴ"},
+		{"カ\u3099", "ガ"},
+	} {
+		if got := composeVoicedKana(test.in); got != test.want {
+			t.Errorf("composeVoicedKana(%q) = %q, want %q", test.in, got, test.want)
+		}
+	}
+}
+
+func TestTitleMatchAllowsAnnotationOnOneSide(t *testing.T) {
+	source := parseTitle("ここにいる (I'm Here)")
+	candidate := parseTitle("ここにいる (feat. rionos)")
+	if got := titleMatchScore(source, candidate); got != 70 {
+		t.Fatalf("annotated title score = %d, want 70", got)
+	}
+	if got := titleMatchScore(parseTitle("Song (Part 1)"), parseTitle("Song (Part 2)")); got != 0 {
+		t.Fatalf("different parenthetical titles scored %d, want 0", got)
+	}
+}
+
 func TestArtistNameMatchesFeaturedCredit(t *testing.T) {
 	if !artistNameMatches("Main Artist feat. Guest", compact("Main Artist")) {
 		t.Fatal("main artist before feat. was not matched")
@@ -139,6 +171,49 @@ func TestOnlyTrackArtistCreditsCount(t *testing.T) {
 	song := librarySong{ID: "other-singer", Title: "Song", Artist: "Other Singer", Artists: []artistRef{{Name: "Other Singer"}}}
 	if songHasArtist(song, compact("Artist")) {
 		t.Fatal("only track-level performer credits may match the target artist")
+	}
+}
+
+func TestEntryArtistsCanMatchCollaboratorCredits(t *testing.T) {
+	entries := []topSongEntry{{
+		Title:      "銀河鉄道のペンギン",
+		Artists:    []string{"Yunomi", "Aiobahn"},
+		DurationMs: 201600,
+	}}
+	candidates := []librarySong{
+		{ID: "yunomi", Title: "銀河鉄道のペンギン", Artist: "Yunomi", Artists: []artistRef{{Name: "Yunomi"}}, Duration: 202},
+		{ID: "other", Title: "銀河鉄道のペンギン", Artist: "Someone Else", Artists: []artistRef{{Name: "Someone Else"}}, Duration: 202},
+	}
+	match := matchTopSongsToLibrary(entries, candidates, "Aiobahn", "best", 0)
+	if got := matchIDs(match); len(got) != 1 || got[0] != "yunomi" {
+		t.Fatalf("collaborator credit matches = %v, want [yunomi]", got)
+	}
+}
+
+func TestAiobahnTopSongVariantsMatch(t *testing.T) {
+	entries := []topSongEntry{
+		{Title: "深淵のマーメイト\u3099", Artists: []string{"Aiobahn", "YUC’e"}, DurationMs: 178699},
+		{Title: "ここにいる (I'm Here)", Artists: []string{"Aiobahn", "rionos"}, DurationMs: 249523},
+	}
+	candidates := []librarySong{
+		{
+			ID:       "mermaid",
+			Title:    "深淵のマーメイド",
+			Artist:   "Aiobahn • YUC'e",
+			Artists:  []artistRef{{Name: "Aiobahn"}, {Name: "YUC'e"}},
+			Duration: 179,
+		},
+		{
+			ID:       "here",
+			Title:    "ここにいる (feat. rionos)",
+			Artist:   "Aiobahn",
+			Artists:  []artistRef{{Name: "Aiobahn"}},
+			Duration: 250,
+		},
+	}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Aiobahn", "best", 0))
+	if len(got) != 2 || got[0] != "mermaid" || got[1] != "here" {
+		t.Fatalf("Aiobahn variant matches = %v, want [mermaid here]", got)
 	}
 }
 

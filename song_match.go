@@ -34,6 +34,7 @@ type titleParts struct {
 	Raw     string
 	Base    string
 	Version string
+	Core    string
 }
 
 func normalizeMatchScope(value string) string {
@@ -61,6 +62,9 @@ func matchScopeLabel(scope string) string {
 }
 
 func compact(value string) string {
+	if strings.ContainsAny(value, "\u3099\u309A") {
+		value = composeVoicedKana(value)
+	}
 	var b strings.Builder
 	for _, r := range value {
 		if r >= 0xFF01 && r <= 0xFF5E {
@@ -70,6 +74,53 @@ func compact(value string) string {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		}
+	}
+	return b.String()
+}
+
+var (
+	kanaDakuten    = map[rune]rune{}
+	kanaHandakuten = map[rune]rune{}
+)
+
+func init() {
+	addKanaPairs(kanaDakuten, "かきくけこさしすせそたちつてとはひふへほう", "がぎぐげござじずぜぞだぢづでどばびぶべぼゔ")
+	addKanaPairs(kanaDakuten, "カキクケコサシスセソタチツテトハヒフヘホウ", "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴ")
+	addKanaPairs(kanaDakuten, "ワヰヱヲヽゝ", "ヷヸヹヺヾゞ")
+	addKanaPairs(kanaHandakuten, "はひふへほ", "ぱぴぷぺぽ")
+	addKanaPairs(kanaHandakuten, "ハヒフヘホ", "パピプペポ")
+}
+
+func addKanaPairs(target map[rune]rune, bases, composed string) {
+	baseRunes := []rune(bases)
+	composedRunes := []rune(composed)
+	for i, base := range baseRunes {
+		target[base] = composedRunes[i]
+	}
+}
+
+// composeVoicedKana turns kana written as a base plus a combining voiced sound
+// mark into the precomposed form used by most taggers: ト + U+3099 -> ド.
+func composeVoicedKana(value string) string {
+	runes := []rune(value)
+	var b strings.Builder
+	for i := 0; i < len(runes); i++ {
+		if i+1 < len(runes) {
+			var composed rune
+			var ok bool
+			switch runes[i+1] {
+			case '\u3099':
+				composed, ok = kanaDakuten[runes[i]]
+			case '\u309A':
+				composed, ok = kanaHandakuten[runes[i]]
+			}
+			if ok {
+				b.WriteRune(composed)
+				i++
+				continue
+			}
+		}
+		b.WriteRune(runes[i])
 	}
 	return b.String()
 }
@@ -153,7 +204,7 @@ func classifyBracketGroup(inner string) (bool, string) {
 	return false, ""
 }
 
-func stripOneTrailingBracketGroup(text string) (string, string, bool) {
+func popTrailingBracketGroup(text string) (string, string, bool) {
 	runes := []rune(text)
 	if len(runes) == 0 {
 		return text, "", false
@@ -192,12 +243,19 @@ func stripOneTrailingBracketGroup(text string) (string, string, bool) {
 	if start <= 0 {
 		return text, "", false
 	}
-	inner := strings.ToLower(string(runes[start+1 : len(runes)-1]))
-	strip, versionLabel := classifyBracketGroup(inner)
+	return strings.TrimSpace(string(runes[:start])), string(runes[start+1 : len(runes)-1]), true
+}
+
+func stripOneTrailingBracketGroup(text string) (string, string, bool) {
+	prefix, inner, ok := popTrailingBracketGroup(text)
+	if !ok {
+		return text, "", false
+	}
+	strip, versionLabel := classifyBracketGroup(strings.ToLower(inner))
 	if !strip {
 		return text, "", false
 	}
-	return strings.TrimSpace(string(runes[:start])), versionLabel, true
+	return prefix, versionLabel, true
 }
 
 var dashVersionSeparators = []string{" - ", " – ", " — ", " -", "～", "〜", "~"}
@@ -350,6 +408,18 @@ func parseTitle(title string) titleParts {
 		base = raw
 		labels = labels[:0]
 	}
+	coreText := text
+	for {
+		next, _, ok := popTrailingBracketGroup(coreText)
+		if !ok || next == "" {
+			break
+		}
+		coreText = next
+	}
+	core := compact(coreText)
+	if core == "" {
+		core = base
+	}
 	sort.Strings(labels)
 	version := "original"
 	unique := make([]string, 0, len(labels))
@@ -361,7 +431,7 @@ func parseTitle(title string) titleParts {
 	if len(unique) > 0 {
 		version = strings.Join(unique, "|")
 	}
-	return titleParts{Raw: raw, Base: base, Version: version}
+	return titleParts{Raw: raw, Base: base, Version: version, Core: core}
 }
 
 func baseMatchScore(sourceBase, candidateBase string) int {
@@ -412,7 +482,15 @@ func titleMatchScore(source, candidate titleParts) int {
 	if source.Base != "" && source.Base == candidate.Base {
 		return 80
 	}
+	if titleCoreMatch(source, candidate) {
+		return 70
+	}
 	return baseMatchScore(source.Base, candidate.Base)
+}
+
+func titleCoreMatch(source, candidate titleParts) bool {
+	return (source.Core != "" && source.Core == candidate.Base) ||
+		(candidate.Core != "" && candidate.Core == source.Base)
 }
 
 func songHasArtist(song librarySong, targetKey string) bool {
@@ -426,6 +504,15 @@ func songHasArtist(song librarySong, targetKey string) bool {
 	}
 	for _, name := range names {
 		if artistNameMatches(name, targetKey) {
+			return true
+		}
+	}
+	return false
+}
+
+func songHasAnyArtist(song librarySong, artistKeys []string) bool {
+	for _, key := range artistKeys {
+		if songHasArtist(song, key) {
 			return true
 		}
 	}
@@ -571,7 +658,7 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 	seenCandidate := make(map[string]bool)
 	candidatesByWork := make(map[string][]librarySong)
 	for _, candidate := range candidates {
-		if candidate.ID == "" || seenCandidate[candidate.ID] || !songHasArtist(candidate, targetKey) {
+		if candidate.ID == "" || seenCandidate[candidate.ID] {
 			continue
 		}
 		parts := parseTitle(candidate.Title)
@@ -583,10 +670,12 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 			workKey = parts.Base
 		} else {
 			longest := -1
-			for _, sourceBase := range workOrder {
-				if baseMatchScore(sourceBase, parts.Base) > 0 && len([]rune(sourceBase)) > longest {
-					workKey = sourceBase
-					longest = len([]rune(sourceBase))
+			for index := range entries {
+				source := entryParts[index]
+				matches := baseMatchScore(source.Base, parts.Base) > 0 || titleCoreMatch(source, parts)
+				if matches && len([]rune(source.Base)) > longest {
+					workKey = source.Base
+					longest = len([]rune(source.Base))
 				}
 			}
 		}
@@ -597,11 +686,34 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 		candidatesByWork[workKey] = append(candidatesByWork[workKey], candidate)
 	}
 
+	entryArtistKeys := make([][]string, len(entries))
+	for index, entry := range entries {
+		keys := make([]string, 0, len(entry.Artists)+1)
+		for _, name := range entry.Artists {
+			if key := compact(name); key != "" {
+				keys = append(keys, key)
+			}
+		}
+		if targetKey != "" {
+			keys = append(keys, targetKey)
+		}
+		entryArtistKeys[index] = keys
+	}
+
 	rankedByEntry := make([][]scoredSong, len(entries))
 	for index := range entries {
-		if workKey := entryParts[index].Base; workKey != "" {
-			rankedByEntry[index] = rankCandidates(entries[index], entryParts[index], candidatesByWork[workKey])
+		workKey := entryParts[index].Base
+		if workKey == "" {
+			continue
 		}
+		pool := candidatesByWork[workKey]
+		eligible := make([]librarySong, 0, len(pool))
+		for _, candidate := range pool {
+			if songHasAnyArtist(candidate, entryArtistKeys[index]) {
+				eligible = append(eligible, candidate)
+			}
+		}
+		rankedByEntry[index] = rankCandidates(entries[index], entryParts[index], eligible)
 	}
 
 	match := topSongMatch{Songs: make([]librarySong, 0, len(candidates))}
