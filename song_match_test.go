@@ -117,7 +117,7 @@ func TestBestPrefersAccurateMatchOverQuality(t *testing.T) {
 		{ID: "exact-mp3", Title: "Song", Artist: "Artist", Duration: 210, Suffix: "mp3", BitRate: 320},
 		{ID: "long-flac", Title: "Song", Artist: "Artist", Duration: 400, Suffix: "flac", SamplingRate: 96000, BitDepth: 24},
 	}
-	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best"))
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best", 0))
 	if len(got) != 1 || got[0] != "exact-mp3" {
 		t.Fatalf("best = %v, want accurate duration match exact-mp3", got)
 	}
@@ -129,7 +129,7 @@ func TestBestPrefersMatchingVersionOverDuration(t *testing.T) {
 		{ID: "live-flac", Title: "Song (Live)", Artist: "Artist", Duration: 240, Suffix: "flac", SamplingRate: 44100, BitDepth: 16},
 		{ID: "original-flac", Title: "Song", Artist: "Artist", Duration: 200, Suffix: "flac", SamplingRate: 44100, BitDepth: 16},
 	}
-	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best"))
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best", 0))
 	if len(got) != 1 || got[0] != "live-flac" {
 		t.Fatalf("best = %v, want the same-version candidate live-flac", got)
 	}
@@ -176,7 +176,7 @@ func matchIDs(matches topSongMatch) []string {
 
 func TestMatchScopeBest(t *testing.T) {
 	entries, candidates := scopeTestCase()
-	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best"))
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "best", 0))
 	want := []string{"original-flac", "live-flac"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("best = %v, want %v", got, want)
@@ -185,7 +185,7 @@ func TestMatchScopeBest(t *testing.T) {
 
 func TestMatchScopeAll(t *testing.T) {
 	entries, candidates := scopeTestCase()
-	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all"))
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all", 0))
 	want := []string{"original-flac", "live-flac", "original-mp3", "remix-flac", "live-mp3"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("all = %v, want %v", got, want)
@@ -205,18 +205,34 @@ func TestMatchScopeAllKeepsOneMatchPerEntryBeforeCopies(t *testing.T) {
 		{ID: "b1", Title: "Song B", Artist: "Artist", Duration: 200},
 		{ID: "c1", Title: "Song C", Artist: "Artist", Duration: 200},
 	}
-	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all"))
-	if len(got) < 3 {
-		t.Fatalf("all = %v, want at least three matches", got)
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all", 3))
+	if want := []string{"a1", "b1", "c1"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("all = %v, want every entry's best match %v", got, want)
 	}
-	if want := []string{"a1", "b1", "c1"}; strings.Join(got[:3], ",") != strings.Join(want, ",") {
-		t.Fatalf("first three all matches = %v, want every entry's best match %v", got[:3], want)
+}
+
+func TestMatchScopeAllGroupsVersionsTogether(t *testing.T) {
+	entries := []topSongEntry{
+		{Title: "Song A", Artists: []string{"Artist"}, DurationMs: 200000},
+		{Title: "Song B", Artists: []string{"Artist"}, DurationMs: 200000},
+		{Title: "Song A (Live)", Artists: []string{"Artist"}, DurationMs: 200000},
+	}
+	candidates := []librarySong{
+		{ID: "a1", Title: "Song A", Artist: "Artist", Duration: 200},
+		{ID: "a2", Title: "Song A (Live)", Artist: "Artist", Duration: 200},
+		{ID: "a3", Title: "Song A (Remix)", Artist: "Artist", Duration: 200},
+		{ID: "b1", Title: "Song B", Artist: "Artist", Duration: 200},
+	}
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", "all", 0))
+	want := []string{"a1", "a2", "a3", "b1"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("all = %v, want versions grouped by work %v", got, want)
 	}
 }
 
 func TestMatchScopeDefaultsToBest(t *testing.T) {
 	entries, candidates := scopeTestCase()
-	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", normalizeMatchScope("")))
+	got := matchIDs(matchTopSongsToLibrary(entries, candidates, "Artist", normalizeMatchScope(""), 0))
 	want := []string{"original-flac", "live-flac"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("default scope = %v, want %v", got, want)
@@ -235,7 +251,7 @@ func TestPlaylistNameIsFixedAndSanitized(t *testing.T) {
 
 func TestPlaylistCommentContainsBasics(t *testing.T) {
 	entries, candidates := scopeTestCase()
-	matches := matchTopSongsToLibrary(entries, candidates, "Artist", "all")
+	matches := matchTopSongsToLibrary(entries, candidates, "Artist", "all", 0)
 	comment := buildPlaylistComment("Artist", "all", len(entries), len(matches.Songs), matches)
 	for _, expected := range []string{"Artist", "NetEase Cloud Music", "匹配方式：all", "写入 5 首", "生成时间："} {
 		if !strings.Contains(comment, expected) {
@@ -254,11 +270,12 @@ func TestPlaylistCommentListsMissingSongs(t *testing.T) {
 		{ID: "found", Title: "Found", Artist: "Artist", Duration: 200},
 		{ID: "other", Title: "Other", Artist: "Artist", Duration: 200},
 	}
-	match := matchTopSongsToLibrary(entries, candidates, "Artist", "best")
+	match := matchTopSongsToLibrary(entries, candidates, "Artist", "best", 0)
 	comment := buildPlaylistComment("Artist", "best", len(entries), len(match.Songs), match)
 	for _, expected := range []string{
-		"完全缺失（本地无该艺术家的任何版本）：\n1. #2 Gone — Artist / Guest — 专辑：Album G\n",
-		"榜单版本缺失，但本地有同作品其它版本：\n1. #3 Other (Live) — Artist — 专辑：Album O\n",
+		"缺失清单（#排名｜歌名｜歌手｜专辑）",
+		"完全缺失（本地无该艺术家的任何版本）：\n#2｜Gone｜Artist / Guest｜Album G\n",
+		"榜单版本缺失，但本地有同作品其它版本：\n#3｜Other (Live)｜Artist｜Album O\n",
 	} {
 		if !strings.Contains(comment, expected) {
 			t.Errorf("comment missing %q:\n%s", expected, comment)

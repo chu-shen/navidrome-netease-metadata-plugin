@@ -297,10 +297,7 @@ func (p *neteaseMetadataProvider) GetArtistTopSongs(req metadata.TopSongsRequest
 		return &metadata.TopSongsResponse{Songs: original}, nil
 	}
 	scope := matchScope()
-	result := matchTopSongsToLibrary(entries, candidates, req.Name, scope)
-	if len(result.Songs) > count {
-		result.Songs = result.Songs[:count]
-	}
+	result := matchTopSongsToLibrary(entries, candidates, req.Name, scope, count)
 	matched := result.Songs
 	if len(matched) == 0 {
 		pdk.Log(pdk.LogDebug, fmt.Sprintf("netease: no library matches for %q; returning original top songs", req.Name))

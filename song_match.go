@@ -551,8 +551,10 @@ func rankCandidates(entry topSongEntry, source titleParts, candidates []libraryS
 // matchTopSongsToLibrary matches chart rows to library songs. scope="best"
 // returns one best song per chart row; scope="all" adds every matching version
 // and copy of the same work after those best matches. It also classifies chart
-// rows that have no local version or only other versions.
-func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, artistName, scope string) topSongMatch {
+// rows that have no local version or only other versions. A positive limit
+// caps the number of returned songs. Versions of the same work are adjacent in
+// first-chart-entry order.
+func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, artistName, scope string, limit int) topSongMatch {
 	entryParts := make([]titleParts, len(entries))
 	workOrder := make([]string, 0)
 	works := make(map[string]bool)
@@ -622,28 +624,49 @@ func matchTopSongsToLibrary(entries []topSongEntry, candidates []librarySong, ar
 	}
 
 	used := make(map[string]bool)
+	selectedByWork := make(map[string][]librarySong)
+	remaining := limit
+	if remaining <= 0 {
+		remaining = len(candidates)
+	}
 	// Reserve one match per chart row first. Extra versions and copies must not
 	// use up the slots that belong to other rows when the result is capped.
 	for index := range entries {
+		if remaining == 0 {
+			break
+		}
 		for _, candidate := range rankedByEntry[index] {
 			if used[candidate.song.ID] {
 				continue
 			}
 			used[candidate.song.ID] = true
-			match.Songs = append(match.Songs, candidate.song)
+			workKey := entryParts[index].Base
+			selectedByWork[workKey] = append(selectedByWork[workKey], candidate.song)
+			remaining--
 			break
 		}
 	}
 	if scope == "all" {
 		for index := range entries {
+			if remaining == 0 {
+				break
+			}
 			for _, candidate := range rankedByEntry[index] {
 				if used[candidate.song.ID] {
 					continue
 				}
 				used[candidate.song.ID] = true
-				match.Songs = append(match.Songs, candidate.song)
+				workKey := entryParts[index].Base
+				selectedByWork[workKey] = append(selectedByWork[workKey], candidate.song)
+				remaining--
+				if remaining == 0 {
+					break
+				}
 			}
 		}
+	}
+	for _, workKey := range workOrder {
+		match.Songs = append(match.Songs, selectedByWork[workKey]...)
 	}
 	return match
 }
